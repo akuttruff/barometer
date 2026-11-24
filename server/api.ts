@@ -1,3 +1,4 @@
+import { LIVE, PING_FRAME } from '../src/lib/live.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import type { Plugin } from 'vite'
@@ -108,7 +109,8 @@ export function createMiddleware(state: ApiState): Handler {
         if (snapshot) send('snapshot', snapshot)
         if (event) send('event', event)
       })
-      const ping = setInterval(() => { try { res.write(': ping\n\n') } catch { /* gone */ } }, 25_000)
+      // A ping the page can see (src/lib/live.ts): its absence tells the page the stream died.
+      const ping = setInterval(() => { try { res.write(PING_FRAME) } catch { /* gone */ } }, LIVE.heartbeatMs)
       req.on('close', () => { off(); clearInterval(ping) })
       return undefined
     }

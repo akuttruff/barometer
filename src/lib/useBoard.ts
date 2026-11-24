@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api } from './api.ts'
+import { openLive } from './live.ts'
 import { reach } from './reach.ts'
 import type { Event, Snapshot } from '../types.ts'
 
@@ -23,7 +24,9 @@ export interface Board {
 /**
  * The board, kept current: the last round at once, then every round and
  * event as the server sends them over its stream. If the stream will not
- * open (an old proxy, a flaky tunnel), the page polls instead.
+ * open (an old proxy, a flaky tunnel), the page polls instead. The stream is
+ * kept open by live.ts: one that drops or dies quietly (a phone asleep) is
+ * opened again, and `live` turns false only for a drop that lasts.
  */
 export function useBoard(): Board {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
@@ -31,7 +34,6 @@ export function useBoard(): Board {
   const [error, setError] = useState<string | null>(null)
   const [live, setLive] = useState(false)
   const [generation, setGeneration] = useState(0)
-  const source = useRef<EventSource | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -49,16 +51,21 @@ export function useBoard(): Board {
   useEffect(() => {
     void load()
     if (typeof EventSource === 'undefined') return undefined
-    const es = new EventSource('/api/stream')
-    source.current = es
-    es.addEventListener('snapshot', (e) => { setSnapshot(JSON.parse((e as MessageEvent<string>).data) as Snapshot); setError(null) })
-    es.addEventListener('event', (e) => {
-      const event = JSON.parse((e as MessageEvent<string>).data) as Event
-      setEvents((cur) => (cur.some((x) => x.id === event.id) ? cur : [event, ...cur].slice(0, EVENTS_KEPT)))
+    let first = true
+    const stream = openLive({
+      url: '/api/stream',
+      events: {
+        snapshot: (data) => { setSnapshot(JSON.parse(data) as Snapshot); setError(null) },
+        event: (data) => {
+          const event = JSON.parse(data) as Event
+          setEvents((cur) => (cur.some((x) => x.id === event.id) ? cur : [event, ...cur].slice(0, EVENTS_KEPT)))
+        },
+      },
+      // A new connection brings the latest round, but not the events missed meanwhile: fetch those.
+      onOpen: () => { if (!first) void load(); first = false },
+      onState: (link) => setLive(link === 'live'),
     })
-    es.onopen = () => setLive(true)
-    es.onerror = () => setLive(false)
-    return () => { es.close(); source.current = null }
+    return () => stream.close()
   }, [load, generation])
 
   // Without the stream, poll; and whenever the page comes back on screen, catch up.
